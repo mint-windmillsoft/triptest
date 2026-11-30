@@ -112,7 +112,7 @@ textarea.notes{width:100%;min-height:55vh;border:1px solid var(--line);backgroun
 .gate .err{color:var(--accent);font-size:13px;min-height:18px}
 .gate button{width:100%}
 /* map */
-.mapwrap{position:sticky;top:50px;z-index:2;margin-bottom:8px}
+.mapwrap{position:relative;z-index:0;margin-bottom:10px}
 .daymap{height:210px;border-radius:14px;overflow:hidden;border:1px solid var(--line);background:var(--chip);box-shadow:var(--shadow)}
 /* 타임라인 */
 .dpill{display:inline-block;background:var(--accent-soft);color:var(--accent);font-size:13px;font-weight:700;border-radius:6px;padding:2px 8px;margin-right:8px;vertical-align:2px}
@@ -366,19 +366,38 @@ function drawMaps(){
     const slot = $('map-' + d.d), pts = dayPts(d.d);
     const sig = JSON.stringify(pts.map(p => [p.it.pos, p.it.title]));
     const old = dayMaps[d.d];
-    if (!slot) { if (old) { old.map.remove(); delete dayMaps[d.d]; } return; }
-    if (old && old.sig === sig) { slot.replaceWith(old.el); old.map.invalidateSize(); return; }   // 바뀐 게 없으면 확대 상태 유지
-    if (old) old.map.remove();
+    if (!slot) { if (old) { old.ro?.disconnect(); old.map.remove(); delete dayMaps[d.d]; } return; }
+    if (old && old.sig === sig) { slot.replaceWith(old.el); old.map.invalidateSize({pan:false}); if (!old.touched) old.fit(); return; }   // 바뀐 게 없으면 상태 유지
+    if (old) { old.ro?.disconnect(); old.map.remove(); }
     const map = L.map(slot, {zoomControl:false, scrollWheelZoom:false});
     L.control.zoom({position:'bottomright', zoomInTitle:'확대', zoomOutTitle:'축소'}).addTo(map);
     tiles().addTo(map);
     const markers = {};
     pts.forEach(p => { markers[p.id] = L.marker(p.it.pos, {icon:pinIcon(p.n)}).addTo(map).bindPopup(esc(p.it.title)); });
     if (pts.length > 1) L.polyline(pts.map(p => p.it.pos), {color:'#d6453d', weight:3, opacity:.7, dashArray:'6 6'}).addTo(map);
-    map.fitBounds(L.latLngBounds(pts.map(p => p.it.pos)).pad(.25), {maxZoom:15});
-    dayMaps[d.d] = {sig, el:slot, map, markers};
+    const bounds = L.latLngBounds(pts.map(p => p.it.pos)).pad(.25);
+    const entry = {sig, el:slot, map, markers, touched:false, fit: () => map.fitBounds(bounds, {maxZoom:15, animate:false})};
+    entry.fit();
+    // 화면 폭이 바뀌면(스크롤바 생김, 회전 등) 크기를 다시 재고, 사용자가 안 건드린 지도는 범위를 다시 맞춤
+    if (window.ResizeObserver) {
+      let last = slot.clientWidth + 'x' + slot.clientHeight;
+      entry.ro = new ResizeObserver(() => {
+        const now = slot.clientWidth + 'x' + slot.clientHeight;
+        if (now === last || !slot.clientWidth) return; last = now;
+        map.invalidateSize({pan:false}); if (!entry.touched) entry.fit();
+      });
+      entry.ro.observe(slot);
+    }
+    slot.addEventListener('pointerdown', () => { entry.touched = true; });   // 드래그·확대 버튼 등 직접 조작
+    dayMaps[d.d] = entry;
   });
 }
+// 창 크기·방향이 바뀌면 모든 날짜 지도를 다시 잼 (ResizeObserver가 없는 브라우저 대비 겸용)
+addEventListener('resize', () => Object.values(dayMaps).forEach(m => {
+  if (!m.el.clientWidth) return;
+  m.map.invalidateSize({pan:false}); if (!m.touched) m.fit();
+}));
+
 /* 일정 종류: 직접 고른 값(it.kind)이 없으면 제목으로 추정 */
 const KINDS = {
   flight:   {icon:'✈️', label:'항공'},
@@ -658,8 +677,9 @@ document.addEventListener('click', e => {
     const dm = dayMaps[ds.day], mk = dm?.markers[ds.focus]; if (!mk) return;
     document.querySelectorAll('.item.sel').forEach(x => x.classList.remove('sel'));
     t.classList.add('sel'); selId = ds.focus;
-    const r = dm.el.getBoundingClientRect();
-    if (r.bottom < 60 || r.top > innerHeight) dm.el.scrollIntoView({behavior:'smooth', block:'center'});
+    dm.touched = true;
+    const r = dm.el.getBoundingClientRect();   // 지도가 화면에 다 안 보이면 지도 쪽으로 스크롤 (날짜 탭 높이만큼 띄움)
+    if (r.top < 56 || r.bottom > innerHeight) window.scrollTo({top: r.top + scrollY - 60, behavior:'smooth'});
     dm.map.flyTo(mk.getLatLng(), Math.max(dm.map.getZoom(), 15), {duration:.6});
     mk.openPopup();
   }
