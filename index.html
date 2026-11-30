@@ -128,6 +128,18 @@ details.dc[open] .chev{transform:rotate(180deg)}
 .subrow .t{color:var(--accent);font-weight:600;font-size:13px;flex:0 0 40px}
 .subrow.l2{padding:3px 14px 3px 74px;border-top:0;color:var(--sub);font-size:13px}
 .subrow small{color:var(--sub)}
+.subrow{align-items:center}
+.amt{flex:0 0 86px;width:86px;text-align:right;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:5px 8px;font-size:14px}
+.amtv{flex:0 0 86px;text-align:right;padding-right:9px;font-weight:600}
+.subrow .ed{border:0;background:none;padding:0 2px;font-size:14px;flex:0 0 auto}
+.subrow .x{border:0;background:none;color:var(--sub);font-size:18px;padding:0 4px;flex:0 0 auto}
+.subrow.l2 .amt{flex-basis:76px;width:76px;font-size:13px;padding:3px 6px}
+.dayadd{display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px 12px;border-top:1px dashed var(--line);background:var(--bg)}
+.dayadd select,.dayadd input{border:1px solid var(--line);background:var(--card);border-radius:8px;padding:7px 8px;font-size:14px;min-width:0}
+.dayadd select{flex:1 1 100%}
+.dayadd input[name=n]{flex:1}
+.dayadd input[name=a]{flex:0 0 80px}
+.dayadd .btn{padding:7px 12px;font-size:14px}
 /* 편집: 비용 내역 */
 .line{display:flex;gap:6px;margin-top:6px}
 .line input{min-width:0}
@@ -334,6 +346,7 @@ function drawMaps(){
 const lines = it => Array.isArray(it.lines) ? it.lines.filter(Boolean) : [];
 const costOf = it => lines(it).length ? lines(it).reduce((a, l) => a + (+l.a || 0), 0) : (+it.cost || 0);
 const openDays = new Set();   // 예산 탭에서 펼친 날짜
+let dcStale = false;          // 금액 입력 중이라 예산 상세를 못 다시 그린 상태
 let selId = null;             // 일정 탭에서 선택한 카드
 
 function dayPts(day){
@@ -441,9 +454,12 @@ function render(){
   if (document.activeElement !== $('rate')) $('rate').value = rate;
   if (document.activeElement !== $('cvKrw') && $('cvCny').value !== '') convert('cny');
   const toCny = e => e.cur === 'KRW' ? (+e.amt || 0) / rate : (+e.amt || 0);
-  const dayTotals = DAYS.map(d => Object.values(S.items).filter(it => it.day === d.d).reduce((a, it) => a + costOf(it), 0));
   const exps = Object.entries(S.expenses || {}).sort((a, b) => (a[1].o || 0) - (b[1].o || 0));
-  const total = dayTotals.reduce((a, b) => a + b, 0) + exps.reduce((a, [, e]) => a + toCny(e), 0);
+  const dayExps = day => exps.filter(([, e]) => e.day === day);      // 일정별 상세에서 추가한 '기타 비용'
+  const otherExps = exps.filter(([, e]) => !e.day);                 // 그 외 경비 (항공·숙소 등)
+  const dayTotals = DAYS.map(d => Object.values(S.items).filter(it => it.day === d.d).reduce((a, it) => a + costOf(it), 0)
+    + dayExps(d.d).reduce((a, [, e]) => a + toCny(e), 0));
+  const total = dayTotals.reduce((a, b) => a + b, 0) + otherExps.reduce((a, [, e]) => a + toCny(e), 0);
   $('totCny').textContent = yuan(total);
   $('totKrw').textContent = won(total * rate);
   const ppl = Math.max(1, Math.round(+S.people || 2));
@@ -451,16 +467,28 @@ function render(){
   $('totCnyLbl').textContent = `위안 (${ppl}인 합계)`;
   $('perCny').textContent = yuan(total / ppl);
   $('perKrw').textContent = won(total / ppl * rate);
-  $('dayCosts').innerHTML = DAYS.map((d, i) => {
-    const paid = sorted(S.items).filter(([, it]) => it.day === d.d && costOf(it));
-    const body = paid.length ? paid.map(([, it]) => `<div class="subrow"><span class="t">${esc(it.time || '')}</span>
-        <span class="grow">${esc(it.title)}</span><span style="text-align:right">${yuan(costOf(it))}<br><small>${won(costOf(it) * rate)}</small></span></div>
-        ${lines(it).map(l => `<div class="subrow l2"><span class="grow">· ${esc(l.n || '내역')}</span><span>${yuan(+l.a || 0)}</span></div>`).join('')}`).join('')
-      : '<div class="subrow"><span class="grow" style="color:var(--sub)">비용이 들어간 일정이 없어요</span></div>';
+  // 금액 입력 중에는 상세를 다시 그리지 않음 (입력이 끊기지 않게) – 포커스가 빠지면 다시 그림
+  if ($('dayCosts').contains(document.activeElement)) { dcStale = true; }
+  else { dcStale = false; $('dayCosts').innerHTML = DAYS.map((d, i) => {
+    const its = sorted(S.items).filter(([, it]) => it.day === d.d);
+    const amt = (attr, v) => `<input class="amt" type="number" inputmode="decimal" step="any" placeholder="0" ${attr} value="${v || ''}">`;
+    const body = its.map(([id, it]) => {
+      const ls = lines(it);
+      return `<div class="subrow"><span class="t">${esc(it.time || '')}</span><span class="grow">${esc(it.title)}</span>
+          ${ls.length ? `<span class="amtv">${yuan(costOf(it))}</span>` : amt(`data-icost="${id}" aria-label="금액"`, +it.cost)}
+          <button class="ed" data-edit="${id}" aria-label="편집">✏️</button></div>
+        ${ls.map((l, j) => `<div class="subrow l2"><span class="grow">· ${esc(l.n || '내역')}</span>
+          ${amt(`data-line="${id}:${j}" aria-label="내역 금액"`, +l.a)}<button class="x" data-delline="${id}:${j}" aria-label="내역 삭제">×</button></div>`).join('')}`;
+    }).join('') + dayExps(d.d).map(([eid, e]) => `<div class="subrow"><span class="t">기타</span><span class="grow">${esc(e.name)}${e.cur === 'KRW' ? ' <small>(원)</small>' : ''}</span>
+          ${amt(`data-eamt="${eid}" aria-label="금액"`, +e.amt)}<button class="x" data-delexp="${eid}" aria-label="삭제">×</button></div>`).join('')
+      + `<form class="dayadd" data-day="${d.d}">
+          <select name="to" aria-label="어느 일정에 추가할지"><option value="">기타 비용 (일정과 별개)</option>${its.map(([id, it]) => `<option value="${id}">${esc((it.time ? it.time + ' ' : '') + it.title)}</option>`).join('')}</select>
+          <input name="n" placeholder="내역 (예: 간식, 택시)" aria-label="내역"><input name="a" type="number" inputmode="decimal" step="any" placeholder="위안" aria-label="금액" required>
+          <button class="btn">＋ 추가</button></form>`;
     return `<details class="dc" data-day="${d.d}"${openDays.has(d.d) ? ' open' : ''}>
       <summary class="row"><span class="grow">Day ${i + 1} · ${d.label}</span><span>${yuan(dayTotals[i])}</span><span class="chev">▼</span></summary>${body}</details>`;
-  }).join('');
-  $('expenses').innerHTML = exps.length ? exps.map(([id, e]) => `<div class="row"><span class="grow">${esc(e.name)}</span>
+  }).join(''); }
+  $('expenses').innerHTML = otherExps.length ? otherExps.map(([id, e]) => `<div class="row"><span class="grow">${esc(e.name)}</span>
       <span style="text-align:right">${e.cur === 'KRW' ? won(+e.amt) : yuan(+e.amt)}<br><small style="color:var(--sub)">${e.cur === 'KRW' ? yuan(+e.amt / rate) : won(+e.amt * rate)}</small></span><button class="x" data-delexp="${id}" aria-label="삭제">×</button></div>`).join('')
     : '<div class="row"><span class="grow" style="color:var(--sub)">항공권, 숙소 등을 추가해 보세요</span></div>';
 
@@ -483,6 +511,46 @@ $('tabs').addEventListener('click', e => {
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('on', p.id === 'p-' + b.dataset.p));
   window.scrollTo(0, 0);
 });
+
+/* 예산 상세: 금액 바로 입력 · 내역 삭제 · 일정별 추가 */
+function saveLines(id, ls){
+  const it = S.items[id]; if (!it) return;
+  setPath('items/' + id, {...it, lines: ls.length ? ls : null, cost: ls.reduce((a, l) => a + (+l.a || 0), 0)});
+}
+$('dayCosts').addEventListener('change', e => {
+  const el = e.target, v = +el.value || 0, ds = el.dataset;
+  if (!el.classList.contains('amt')) return;
+  el.blur();
+  if (ds.icost) setPath('items/' + ds.icost + '/cost', v);
+  else if (ds.eamt) setPath('expenses/' + ds.eamt + '/amt', v);
+  else if (ds.line) {
+    const [id, j] = ds.line.split(':'); const ls = lines(S.items[id] || {}).map(l => ({...l}));
+    if (ls[j]) { ls[j].a = v; saveLines(id, ls); }
+  }
+});
+$('dayCosts').addEventListener('click', e => {
+  const b = e.target.closest('[data-delline]'); if (!b) return;
+  const [id, j] = b.dataset.delline.split(':'); const ls = lines(S.items[id] || {});
+  if (confirm(`'${ls[j]?.n || '내역'}' 내역을 삭제할까요?`)) saveLines(id, ls.filter((_, k) => k != j));
+});
+$('dayCosts').addEventListener('submit', e => {
+  e.preventDefault();
+  const f = e.target, to = f.to.value, n = f.n.value.trim(), a = +f.a.value || 0;
+  if (!a) return;
+  document.activeElement?.blur();
+  if (!to) setPath('expenses/' + uid(), {name: n || '기타', amt: a, cur: 'CNY', day: f.dataset.day, o: Date.now()});
+  else {
+    const it = S.items[to]; if (!it) return;
+    const ls = lines(it).map(l => ({...l}));
+    if (!ls.length && +it.cost) ls.push({n: '기존 비용', a: +it.cost});   // 기존 금액은 첫 내역으로 보존
+    ls.push({n: n || '내역', a});
+    saveLines(to, ls);
+  }
+  toast('추가했어요');
+});
+$('dayCosts').addEventListener('focusout', () => setTimeout(() => {
+  if (dcStale && !$('dayCosts').contains(document.activeElement)) render();
+}));
 
 $('dayCosts').addEventListener('toggle', e => {
   const d = e.target.dataset?.day; if (!d) return;
