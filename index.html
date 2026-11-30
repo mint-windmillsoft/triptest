@@ -143,6 +143,18 @@ textarea.notes{width:100%;min-height:55vh;border:1px solid var(--line);backgroun
 .dist{position:relative;height:22px;margin:-4px 0 4px}
 .dist span{position:absolute;left:-44px;width:36px;text-align:center;top:2px;font-size:10px;font-weight:700;color:var(--sub);
   background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 0;z-index:1;white-space:nowrap}
+.pin.sub{border-radius:12px;width:34px!important;height:24px!important;font-size:11px}
+.stops{list-style:none;margin:8px 0 2px;padding:0;border-left:2px dotted var(--line);margin-left:9px}
+.stops li{display:flex;align-items:center;gap:8px;padding:4px 0 4px 10px;font-size:14px}
+.stops li[data-focus]{cursor:pointer}
+.stops li[data-focus]:hover .sn{text-decoration:underline}
+.stops .sb{flex:0 0 auto;min-width:30px;height:20px;border-radius:10px;background:var(--accent);color:#fff;font-size:11px;font-weight:700;
+  display:grid;place-items:center;padding:0 5px}
+.stops .sb.none{background:var(--chip);color:var(--sub)}
+.stops .sn{flex:1;min-width:0;word-break:break-word}
+.stops small{color:var(--sub);font-size:12px}
+.stops .nopin{color:#c98a00}
+.stops .sm{text-decoration:none;font-size:14px;padding:0 2px}
 .item[data-focus]{cursor:pointer}
 .item.sel{outline:2px solid var(--accent);outline-offset:-1px}
 /* 예산: 날짜별 비용 펼치기 */
@@ -357,14 +369,18 @@ async function geocode(q){
 const SHANGHAI = [31.2304, 121.4737];
 const tiles = () => L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
   {subdomains:'1234', maxZoom:18, attribution:'© 高德地图'});
-const pinIcon = n => L.divIcon({className:'pin', html:String(n), iconSize:[26, 26]});
+const pinIcon = n => L.divIcon({className:'pin' + (String(n).includes('-') ? ' sub' : ''), html:String(n), iconSize:String(n).includes('-') ? [34, 24] : [26, 26]});
+/* 한 일정 안의 '들르는 곳'(stops). 위치 있는 곳이 있으면 일정 대신 그 곳들이 지도·동선에 들어감 */
+const stopsOf = it => Array.isArray(it.stops) ? it.stops.filter(Boolean) : [];
+const posStops = it => stopsOf(it).map((s, j) => ({s, j})).filter(x => Array.isArray(x.s.pos));
+const ptsOf = it => posStops(it).length ? posStops(it).map(x => x.s.pos) : (Array.isArray(it.pos) ? [it.pos] : []);
 
 const dayMaps = {};   // day -> {sig, el, map, markers}
 function drawMaps(){
   if (!window.L) return;
   DAYS.forEach(d => {
     const slot = $('map-' + d.d), pts = dayPts(d.d);
-    const sig = JSON.stringify(pts.map(p => [p.it.pos, p.it.title]));
+    const sig = JSON.stringify(pts.map(p => [p.it.pos, p.it.title, posStops(p.it).map(x => [x.s.pos, x.s.n])]));
     const old = dayMaps[d.d];
     if (!slot) { if (old) { old.ro?.disconnect(); old.map.remove(); delete dayMaps[d.d]; } return; }
     if (old && old.sig === sig) { slot.replaceWith(old.el); old.map.invalidateSize({pan:false}); if (!old.touched) old.fit(); return; }   // 바뀐 게 없으면 상태 유지
@@ -373,9 +389,17 @@ function drawMaps(){
     L.control.zoom({position:'bottomright', zoomInTitle:'확대', zoomOutTitle:'축소'}).addTo(map);
     tiles().addTo(map);
     const markers = {};
-    pts.forEach(p => { markers[p.id] = L.marker(p.it.pos, {icon:pinIcon(p.n)}).addTo(map).bindPopup(esc(p.it.title)); });
-    if (pts.length > 1) L.polyline(pts.map(p => p.it.pos), {color:'#d6453d', weight:3, opacity:.7, dashArray:'6 6'}).addTo(map);
-    const bounds = L.latLngBounds(pts.map(p => p.it.pos)).pad(.25);
+    pts.forEach(p => {
+      const ss = posStops(p.it);
+      if (!ss.length) { markers[p.id] = L.marker(p.it.pos, {icon:pinIcon(p.n)}).addTo(map).bindPopup(esc(p.it.title)); return; }
+      ss.forEach(({s, j}, k) => {   // 2-1, 2-2 … (위치 있는 곳만 번호)
+        const m = L.marker(s.pos, {icon:pinIcon(p.n + '-' + (k + 1))}).addTo(map).bindPopup(esc(s.n));
+        markers[p.id + ':' + j] = m; if (!k) markers[p.id] = m;
+      });
+    });
+    const route = pts.flatMap(p => ptsOf(p.it));
+    if (route.length > 1) L.polyline(route, {color:'#d6453d', weight:3, opacity:.7, dashArray:'6 6'}).addTo(map);
+    const bounds = L.latLngBounds(route).pad(.25);
     const entry = {sig, el:slot, map, markers, touched:false, fit: () => map.fitBounds(bounds, {maxZoom:15, animate:false})};
     entry.fit();
     // 화면 폭이 바뀌면(스크롤바 생김, 회전 등) 크기를 다시 재고, 사용자가 안 건드린 지도는 범위를 다시 맞춤
@@ -437,7 +461,7 @@ let dcStale = false;          // 금액 입력 중이라 예산 상세를 못 �
 let selId = null;             // 일정 탭에서 선택한 카드
 
 function dayPts(day){
-  return sorted(S.items).filter(([, it]) => it.day === day && Array.isArray(it.pos)).map(([id, it], i) => ({id, it, n:i + 1}));
+  return sorted(S.items).filter(([, it]) => it.day === day && ptsOf(it).length).map(([id, it], i) => ({id, it, n:i + 1}));
 }
 
 /* 위치가 없는 장소는 자동으로 찾아서 저장 (1초에 1건) */
@@ -515,7 +539,8 @@ function render(){
     const rows = items.map(([id, it]) => {
       const k = kindOf(it), K = KINDS[k], fl = k === 'flight';
       let dist = '';
-      if (Array.isArray(it.pos)) { if (prevPos) dist = `<div class="dist"><span>${fmtKm(km(prevPos, it.pos))}</span></div>`; prevPos = it.pos; }
+      const pp = ptsOf(it);
+      if (pp.length) { if (prevPos) dist = `<div class="dist"><span>${fmtKm(km(prevPos, pp[0]))}</span></div>`; prevPos = pp[pp.length - 1]; }
       return `${dist}<div class="tlrow">
         <div class="node k-${k}" aria-hidden="true">${K.icon}${nums[id] ? `<b class="nb">${nums[id]}</b>` : ''}</div>
         <div class="card item${id === selId ? ' sel' : ''}" ${nums[id] ? `data-focus="${id}" data-day="${d.d}"` : ''}>
@@ -525,6 +550,12 @@ function render(){
                   <div class="sub">${esc(it.title)}</div>`
                : `<div class="title">${esc(it.title)}</div>`}
           ${it.cn || it.addr ? `<div class="cn" lang="zh">${esc([it.cn, it.addr].filter(Boolean).join(' · '))}</div>` : ''}
+          ${stopsOf(it).length ? `<ol class="stops">${(() => { let k = 0; return stopsOf(it).map((s, j) => {
+              const lbl = Array.isArray(s.pos) && nums[id] ? `${nums[id]}-${++k}` : '';
+              return `<li ${lbl ? `data-focus="${id}:${j}" data-day="${d.d}"` : ''}>
+                <span class="sb${lbl ? '' : ' none'}">${lbl || '·'}</span>
+                <span class="sn">${esc(s.n)}${s.note ? ` <small>${esc(s.note)}</small>` : ''}${lbl ? '' : ' <small class="nopin">위치 미확인</small>'}</span>
+                ${s.cn ? `<a class="sm" href="${amap(s.cn, s.pos)}" target="_blank" rel="noopener" aria-label="고덕지도에서 ${esc(s.n)}">📍</a>` : ''}</li>`; }).join(''); })()}</ol>` : ''}
           ${it.memo ? `<div class="memo${openMemos.has(id) ? '' : ' clamp'}" data-memo="${id}">${esc(it.memo)}</div>
             ${it.memo.split('\n').length > 2 || it.memo.length > 70 ? `<button class="more" data-memo="${id}">${openMemos.has(id) ? '접기 ▲' : '더보기 ▼'}</button>` : ''}` : ''}
           ${it.cn || it.addr || costOf(it) ? `<div class="acts">
@@ -675,12 +706,15 @@ document.addEventListener('click', e => {
   }
   if (ds.focus) {   // 일정 카드 선택 → 해당 핀으로 이동
     const dm = dayMaps[ds.day], mk = dm?.markers[ds.focus]; if (!mk) return;
+    const [iid, sj] = ds.focus.split(':'), card = t.closest('.item');   // 'id' = 일정, 'id:j' = 들르는 곳
     document.querySelectorAll('.item.sel').forEach(x => x.classList.remove('sel'));
-    t.classList.add('sel'); selId = ds.focus;
+    card?.classList.add('sel'); selId = iid;
     dm.touched = true;
     const r = dm.el.getBoundingClientRect();   // 지도가 화면에 다 안 보이면 지도 쪽으로 스크롤 (날짜 탭 높이만큼 띄움)
     if (r.top < 56 || r.bottom > innerHeight) window.scrollTo({top: r.top + scrollY - 60, behavior:'smooth'});
-    dm.map.flyTo(mk.getLatLng(), Math.max(dm.map.getZoom(), 15), {duration:.6});
+    const ss = sj == null ? posStops(S.items[iid] || {}) : [];
+    if (ss.length > 1) { dm.map.flyToBounds(L.latLngBounds(ss.map(x => x.s.pos)).pad(.3), {maxZoom:17, duration:.6}); return; }   // 일정 전체 → 들르는 곳 모두 보이게
+    dm.map.flyTo(mk.getLatLng(), Math.max(dm.map.getZoom(), sj == null ? 15 : 17), {duration:.6});
     mk.openPopup();
   }
   else if (ds.go) { const el = $('day-' + ds.go); window.scrollTo({top: el.offsetTop - 56, behavior: 'smooth'}); }
@@ -852,6 +886,7 @@ $('sheet').addEventListener('submit', e => {
     cost: ls.length ? ls.reduce((a, l) => a + l.a, 0) : (+$('fCost').value || 0),
     lines: ls.length ? ls : null,
     nogeo: prev.nogeo && !placeChanged ? true : null,   // 이름을 바꾸면(특정 지점 입력) 다시 자동으로 찾음
+    stops: prev.stops || null,   // 들르는 곳은 편집 화면에서 아직 안 다루므로 그대로 보존
     memo:$('fMemo').value.trim(), o: prev.o ?? Date.now(),
     kind: $('fKind').value || null,
     ...(($('fKind').value || kindOf({title: $('fTitle').value})) === 'flight'
