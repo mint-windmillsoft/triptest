@@ -472,11 +472,13 @@ function render(){
   else { dcStale = false; $('dayCosts').innerHTML = DAYS.map((d, i) => {
     const its = sorted(S.items).filter(([, it]) => it.day === d.d);
     const amt = (attr, v) => `<input class="amt" type="number" inputmode="decimal" step="any" placeholder="0" ${attr} value="${v || ''}">`;
-    const body = its.map(([id, it]) => {
+    const inBudget = its.filter(([, it]) => costOf(it) || lines(it).length);   // 비용을 넣은 일정만 표시
+    const body = (inBudget.length || dayExps(d.d).length ? '' : '<div class="subrow"><span class="grow" style="color:var(--sub)">아래에서 일정을 골라 비용을 추가하세요</span></div>')
+      + inBudget.map(([id, it]) => {
       const ls = lines(it);
       return `<div class="subrow"><span class="t">${esc(it.time || '')}</span><span class="grow">${esc(it.title)}</span>
           ${ls.length ? `<span class="amtv">${yuan(costOf(it))}</span>` : amt(`data-icost="${id}" aria-label="금액"`, +it.cost)}
-          <button class="ed" data-edit="${id}" aria-label="편집">✏️</button></div>
+          <button class="ed" data-edit="${id}" aria-label="편집">✏️</button><button class="x" data-unbudget="${id}" aria-label="예산에서 빼기">×</button></div>
         ${ls.map((l, j) => `<div class="subrow l2"><span class="grow">· ${esc(l.n || '내역')}</span>
           ${amt(`data-line="${id}:${j}" aria-label="내역 금액"`, +l.a)}<button class="x" data-delline="${id}:${j}" aria-label="내역 삭제">×</button></div>`).join('')}`;
     }).join('') + dayExps(d.d).map(([eid, e]) => `<div class="subrow"><span class="t">기타</span><span class="grow">${esc(e.name)}${e.cur === 'KRW' ? ' <small>(원)</small>' : ''}</span>
@@ -529,6 +531,12 @@ $('dayCosts').addEventListener('change', e => {
   }
 });
 $('dayCosts').addEventListener('click', e => {
+  const u = e.target.closest('[data-unbudget]');
+  if (u) {
+    const it = S.items[u.dataset.unbudget];
+    if (it && confirm(`'${it.title}'을(를) 예산에서 뺄까요?\n(비용만 지워지고 일정은 그대로 남아요)`)) setPath('items/' + u.dataset.unbudget, {...it, cost: 0, lines: null});
+    return;
+  }
   const b = e.target.closest('[data-delline]'); if (!b) return;
   const [id, j] = b.dataset.delline.split(':'); const ls = lines(S.items[id] || {});
   if (confirm(`'${ls[j]?.n || '내역'}' 내역을 삭제할까요?`)) saveLines(id, ls.filter((_, k) => k != j));
@@ -542,9 +550,12 @@ $('dayCosts').addEventListener('submit', e => {
   else {
     const it = S.items[to]; if (!it) return;
     const ls = lines(it).map(l => ({...l}));
-    if (!ls.length && +it.cost) ls.push({n: '기존 비용', a: +it.cost});   // 기존 금액은 첫 내역으로 보존
-    ls.push({n: n || '내역', a});
-    saveLines(to, ls);
+    if (!ls.length && !+it.cost && !n) setPath('items/' + to + '/cost', a);   // 처음 넣는 금액 하나는 내역 없이 바로
+    else {
+      if (!ls.length && +it.cost) ls.push({n: '기존 비용', a: +it.cost});   // 기존 금액은 첫 내역으로 보존
+      ls.push({n: n || '내역', a});
+      saveLines(to, ls);
+    }
   }
   toast('추가했어요');
 });
