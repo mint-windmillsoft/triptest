@@ -74,6 +74,14 @@ section.day{margin:6px 0 22px}
 .stat .card{padding:13px 14px}
 .stat small{color:var(--sub);font-size:13px;display:block}
 .stat strong{font-size:20px}
+.stat{margin-bottom:8px}
+.tothead{display:flex;align-items:center;justify-content:space-between;margin:20px 2px 8px}
+.tothead h3{margin:0}
+.ppl{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--sub)}
+.ppl button{width:30px;height:30px;border-radius:50%;border:1px solid var(--line);background:var(--card);font-size:17px;line-height:1;padding:0}
+.ppl input{width:44px;text-align:center;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:4px 2px;font-weight:600;color:var(--ink)}
+.perp{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;font-size:14px}
+.perp strong{font-size:17px}
 .conv{padding:4px 14px}
 .convrow{display:flex;align-items:center;gap:10px;padding:10px 0}
 .convrow + .convrow{border-top:1px solid var(--line)}
@@ -167,11 +175,19 @@ details.dc[open] .chev{transform:rotate(180deg)}
       <label class="convrow"><span class="cur">₩ 원</span><input id="cvKrw" type="number" inputmode="numeric" step="any" placeholder="0"></label>
     </div>
     <div class="hint">환율 설정: 1위안 = <input id="rate" type="number" inputmode="decimal" step="any" style="width:76px;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:3px 6px"> 원 <span style="opacity:.8">(같이 쓰는 사람 모두에게 적용)</span></div>
-    <h3>총 예상 경비</h3>
+    <div class="tothead">
+      <h3>총 예상 경비</h3>
+      <div class="ppl"><span>인원</span>
+        <button type="button" id="pMinus" aria-label="인원 줄이기">−</button>
+        <input id="people" type="number" min="1" inputmode="numeric" aria-label="인원수">
+        <button type="button" id="pPlus" aria-label="인원 늘리기">+</button><span>명</span></div>
+    </div>
     <div class="stat">
-      <div class="card"><small>위안</small><strong id="totCny">¥0</strong></div>
+      <div class="card"><small id="totCnyLbl">위안 (합계)</small><strong id="totCny">¥0</strong></div>
       <div class="card"><small>원화 환산</small><strong id="totKrw">₩0</strong></div>
     </div>
+    <div class="card perp"><span>👤 1인당</span><span><strong id="perCny">¥0</strong> · <span id="perKrw">₩0</span></span></div>
+    <div class="hint">모든 금액은 인원 전체 합계 기준으로 적어 주세요.</div>
     <h3>일정별 비용</h3>
     <div class="card" id="dayCosts"></div>
     <h3>그 외 경비 (항공·숙소·교통 등)</h3>
@@ -337,7 +353,7 @@ async function backfill(){
   geoBusy = false;
 }
 
-let S = {items:{}, expenses:{}, checklist:{}, notes:'', rate:195};
+let S = {items:{}, expenses:{}, checklist:{}, notes:'', rate:195, people:2};
 let db = null;
 
 /* ---------- 암호 ---------- */
@@ -376,7 +392,7 @@ function start(){
   db.ref('.info/connected').on('value', s => s.val() ? setSync('on', '실시간 공유 중') : setSync('off', '오프라인 · 저장된 일정 표시 중'));
   db.ref('trip').on('value', snap => {
     const v = snap.val() || {};
-    S = {items:v.items || {}, expenses:v.expenses || {}, checklist:v.checklist || {}, notes:v.notes || '', rate:v.rate || 195};
+    S = {items:v.items || {}, expenses:v.expenses || {}, checklist:v.checklist || {}, notes:v.notes || '', rate:v.rate || 195, people:v.people || 2};
     saveCache(); render();
   });
   db.ref('trip/seeded').transaction(v => v ? undefined : true).then(r => {
@@ -430,6 +446,11 @@ function render(){
   const total = dayTotals.reduce((a, b) => a + b, 0) + exps.reduce((a, [, e]) => a + toCny(e), 0);
   $('totCny').textContent = yuan(total);
   $('totKrw').textContent = won(total * rate);
+  const ppl = Math.max(1, Math.round(+S.people || 2));
+  if (document.activeElement !== $('people')) $('people').value = ppl;
+  $('totCnyLbl').textContent = `위안 (${ppl}인 합계)`;
+  $('perCny').textContent = yuan(total / ppl);
+  $('perKrw').textContent = won(total / ppl * rate);
   $('dayCosts').innerHTML = DAYS.map((d, i) => {
     const paid = sorted(S.items).filter(([, it]) => it.day === d.d && costOf(it));
     const body = paid.length ? paid.map(([, it]) => `<div class="subrow"><span class="t">${esc(it.time || '')}</span>
@@ -508,6 +529,17 @@ $('rate').addEventListener('input', e => {
   S.rate = v; render(); convert('cny');          // 화면은 바로 반영
   clearTimeout(rateTimer); rateTimer = setTimeout(() => setPath('rate', v), 800);
 });
+
+/* 인원수: 같이 쓰는 사람 모두에게 적용 */
+function setPeople(n){
+  n = Math.max(1, Math.min(20, Math.round(+n || 0))); if (!n) return;
+  if (n === (+S.people || 2)) { $('people').value = n; return; }
+  S.people = n; render();
+  setPath('people', n);
+}
+$('pMinus').onclick = () => setPeople((+S.people || 2) - 1);
+$('pPlus').onclick = () => setPeople((+S.people || 2) + 1);
+$('people').addEventListener('change', e => setPeople(e.target.value));
 
 /* 환산기: 어느 칸에 입력하든 반대 칸이 바로 바뀜 (저장하지 않음) */
 function convert(from){
